@@ -779,12 +779,34 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      build_group_report: { Args: { gid: string }; Returns: Json }
+      confirm_paystack_payment: {
+        Args: {
+          paid_amount: number
+          paid_currency: string
+          provider_id: string
+          ref: string
+        }
+        Returns: boolean
+      }
       generate_referral_code: {
         Args: Record<PropertyKey, never>
         Returns: string
       }
       get_public_report: { Args: { slug: string }; Returns: Json }
       get_user_plan: { Args: { uid: string }; Returns: string }
+      group_totals: {
+        Args: Record<PropertyKey, never>
+        Returns: {
+          collected: number
+          contributor_count: number
+          group_id: string
+        }[]
+      }
+      import_group_transactions: {
+        Args: { gid: string; rows: Json }
+        Returns: number
+      }
       is_admin: { Args: { uid: string }; Returns: boolean }
       owns_group: { Args: { gid: string }; Returns: boolean }
     }

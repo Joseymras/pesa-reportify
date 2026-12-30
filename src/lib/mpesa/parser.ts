@@ -89,6 +89,9 @@ function parseDateTime(dateRaw: string, timeRaw: string): string | null {
     if (meridiem === "PM" && hour !== 12) hour += 12;
     if (meridiem === "AM" && hour === 12) hour = 0;
     const dt = new Date(Date.UTC(year, m - 1, d, hour, minute));
+    if (m < 1 || m > 12 || d < 1 || hour > 23 || minute > 59 || dt.getUTCDate() !== d || dt.getUTCMonth() !== m - 1) return null;
+    // Safaricom SMS times are East Africa Time (UTC+3).
+    dt.setUTCHours(dt.getUTCHours() - 3);
     if (isNaN(dt.getTime())) return null;
     return dt.toISOString();
   } catch {
@@ -112,10 +115,10 @@ export function splitMessages(text: string): string[] {
   // M-PESA messages start with a transaction code followed by "Confirmed" or similar.
   // Split before each code that begins a message.
   const normalized = text.replace(/\r\n/g, "\n");
-  const parts = normalized.split(/(?=^[A-Z0-9]{8,12}\s+(?:Confirmed|Failed|confirmed))/m);
+  const parts = normalized.split(/(?=[A-Z0-9]{8,12}\s+(?:Confirmed|Failed))/i);
   const msgs = parts
     .map((p) => p.trim())
-    .filter((p) => /^[A-Z0-9]{8,12}\s+(Confirmed|Failed)/.test(p));
+    .filter((p) => /^[A-Z0-9]{8,12}\s+(Confirmed|Failed)/i.test(p));
   if (msgs.length > 0) return msgs;
   // Fallback: split on blank lines
   return normalized
@@ -290,7 +293,7 @@ function parseOne(message: string): ParsedTransaction | null {
           ? parseDateTime(partial.dateRaw, partial.timeRaw)
           : null;
 
-      if (!occurredAt && partial.dateRaw) {
+      if (!occurredAt) {
         confidence -= 0.2;
         notes.push("Could not parse date/time");
       }
@@ -307,9 +310,9 @@ function parseOne(message: string): ParsedTransaction | null {
       const cost = extractCost(message);
 
       return {
-        mpesaCode: partial.mpesaCode || "",
+        mpesaCode: (partial.mpesaCode || "").toUpperCase(),
         amount: partial.amount ?? 0,
-        type: rule.type,
+        type: rule.type === "paybill" && /paid to\s+TILL|buy goods/i.test(message) ? "till" : rule.type === "till" ? "paybill" : rule.type,
         counterpartyName: partial.counterpartyName || "",
         counterpartyPhone: partial.counterpartyPhone || "",
         occurredAt,

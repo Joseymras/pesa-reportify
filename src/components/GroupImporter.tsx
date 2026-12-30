@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
@@ -19,6 +20,7 @@ type RowState = {
   match: ReturnType<typeof matchContributor>;
   selectedContributorId: string | null; // user's choice (may override suggestion)
   excluded: boolean;
+  confirmed: boolean;
 };
 
 interface Props {
@@ -47,17 +49,18 @@ const GroupImporter = ({ groupId, contributors, existingCodes, onImported }: Pro
       return;
     }
     const codeSet = new Set(existingCodes);
-    const batchDupes = new Set(summary.duplicatesInBatch);
+    
     setRows(
       summary.transactions.map((tx) => {
         const match = matchContributor(tx, contributors);
         return {
           tx,
-          duplicateInDb: codeSet.has(tx.mpesaCode) || batchDupes.has(tx.mpesaCode),
+          duplicateInDb: codeSet.has(tx.mpesaCode),
           match,
           selectedContributorId:
             match.kind === "phone" || match.kind === "name" ? match.contributorId : null,
           excluded: codeSet.has(tx.mpesaCode),
+          confirmed: !tx.needsReview,
         };
       })
     );
@@ -92,36 +95,17 @@ const GroupImporter = ({ groupId, contributors, existingCodes, onImported }: Pro
     }
     setSaving(true);
     try {
-      // Store the raw messages for audit
-      await supabase.from("raw_messages").insert(
-        toInsert.map((r) => ({
-          user_id: user.id,
-          group_id: groupId,
-          content: r.tx.raw,
-          parsed: true,
-        }))
-      );
-
-      const { error } = await supabase.from("transactions").insert(
-        toInsert.map((r) => ({
-          user_id: user.id,
-          group_id: groupId,
-          contributor_id: r.selectedContributorId,
-          mpesa_code: r.tx.mpesaCode,
-          amount: r.tx.amount,
-          type: r.tx.type,
-          counterparty_name: r.tx.counterpartyName || null,
-          counterparty_phone: r.tx.counterpartyPhone || null,
-          occurred_at: r.tx.occurredAt,
-          balance: r.tx.balance,
-          confidence: r.tx.confidence,
-          needs_review: r.tx.needsReview,
-        }))
-      );
+      const { data: imported, error } = await supabase.rpc("import_group_transactions", {
+        gid: groupId,
+        rows: toInsert.map(r => ({ confirmed: r.confirmed, raw: r.tx.raw,
+          contributor_id: r.selectedContributorId, mpesa_code: r.tx.mpesaCode,
+          amount: r.tx.amount, type: r.tx.type, counterparty_name: r.tx.counterpartyName,
+          counterparty_phone: r.tx.counterpartyPhone, occurred_at: r.tx.occurredAt,
+          balance: r.tx.balance, confidence: r.tx.confidence }))
+      });
       if (error) throw error;
-
       trackEvent("import_completed", user?.id, { groupId, count: toInsert.length });
-      toast.success(`Imported ${toInsert.length} transaction${toInsert.length === 1 ? "" : "s"}`);
+      toast.success(`Imported ${imported} new transactions`);
       setRows(null);
       setRaw("");
       onImported();
@@ -203,15 +187,16 @@ const GroupImporter = ({ groupId, contributors, existingCodes, onImported }: Pro
                   <TableCell className="font-mono text-xs">
                     {r.tx.mpesaCode}
                     {r.duplicateInDb && <div className="text-xs text-amber-600">already imported</div>}
-                    {r.tx.needsReview && !r.duplicateInDb && (
+                    {!r.confirmed && !r.duplicateInDb && (
                       <div className="text-xs text-amber-600 flex items-center gap-1">
                         <AlertTriangle className="h-3 w-3" /> low confidence
                       </div>
                     )}
+                    {!disabled && <label className="block text-xs"><input type="checkbox" checked={r.confirmed} onChange={e => updateRow(i, { confirmed: e.target.checked })} /> Reviewed</label>}
                   </TableCell>
                   <TableCell className="capitalize text-sm">{r.tx.type}</TableCell>
                   <TableCell className="text-right font-medium">
-                    Ksh {formatCurrency(r.tx.amount)}
+                    <Input aria-label={`Amount ${r.tx.mpesaCode}`} type="number" min="0" className="w-28" value={r.tx.amount} disabled={disabled} onChange={e => updateRow(i, { tx: { ...r.tx, amount: Number(e.target.value) }, confirmed: false })} />
                   </TableCell>
                   <TableCell className="text-sm">
                     <div>{r.tx.counterpartyName || "—"}</div>
@@ -264,7 +249,7 @@ const GroupImporter = ({ groupId, contributors, existingCodes, onImported }: Pro
       </div>
 
       <div className="flex items-center gap-3">
-        <Button onClick={handleConfirm} disabled={saving} className="bg-green-600 hover:bg-green-700">
+        <Button onClick={handleConfirm} disabled={saving || rows.some(r => !r.excluded && !r.duplicateInDb && (!r.confirmed || !Number.isFinite(r.tx.amount) || r.tx.amount < 0))} className="bg-green-600 hover:bg-green-700">
           {saving ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <CheckCircle2 className="mr-2 h-4 w-4" />}
           Confirm & import {stats?.active} transactions
         </Button>
